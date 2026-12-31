@@ -58,3 +58,71 @@ export function summarizePack(orders: PackOrder[], now: Date, topItems = 6) {
       .map(([name, qty]) => ({ name, qty })),
   };
 }
+
+export const GROUPS = ['none', 'day', 'status', 'channel', 'product'] as const;
+export type GroupBy = (typeof GROUPS)[number];
+
+export interface QueryRow {
+  code: string;
+  status: string;
+  channel: string;
+  total: number;
+  orderedAt: Date;
+  shipByAt: Date | null;
+  lines: { name: string; sku: string; qty: number; lineTotal: number }[];
+}
+
+const vnDay = (t: Date) => new Date(t.getTime() + VN).toISOString().slice(0, 10);
+
+/**
+ * Totals, optional grouping and an optional list for the flexible order query. No customer data in or out.
+ * `product` (already lower-cased) limits product grouping and line counts to matching lines.
+ */
+export function summarizeOrders(
+  rows: QueryRow[],
+  o: { groupBy: GroupBy; listLimit: number; sort: 'total' | 'ordered'; asc: boolean; product?: string; now: Date },
+) {
+  const match = (l: QueryRow['lines'][number]) =>
+    !o.product || l.name.toLowerCase().includes(o.product) || l.sku.toLowerCase().includes(o.product);
+  const groups = new Map<string, { orders: number; revenue: number; units?: number }>();
+  const bump = (k: string, rev: number, units?: number) => {
+    const g = groups.get(k) ?? { orders: 0, revenue: 0, ...(units !== undefined ? { units: 0 } : {}) };
+    g.orders++;
+    g.revenue += rev;
+    if (units !== undefined) g.units = (g.units ?? 0) + units;
+    groups.set(k, g);
+  };
+  for (const r of rows) {
+    if (o.groupBy === 'day') bump(vnDay(r.orderedAt), r.total);
+    else if (o.groupBy === 'status') bump(r.status, r.total);
+    else if (o.groupBy === 'channel') bump(r.channel, r.total);
+    else if (o.groupBy === 'product')
+      for (const l of r.lines.filter(match)) bump(l.name, l.lineTotal, l.qty);
+  }
+  const sorted = [...rows].sort((a, b) =>
+    o.sort === 'total' ? a.total - b.total : a.orderedAt.getTime() - b.orderedAt.getTime(),
+  );
+  if (!o.asc) sorted.reverse();
+  const entries = [...groups.entries()];
+  if (o.groupBy === 'day') entries.sort((a, b) => a[0].localeCompare(b[0]));
+  else entries.sort((a, b) => b[1].revenue - a[1].revenue);
+  return {
+    orders: rows.length,
+    revenue: rows.reduce((a, r) => a + r.total, 0),
+    ...(o.groupBy !== 'none' ? { groupBy: o.groupBy, groups: entries.slice(0, 15).map(([key, v]) => ({ key, ...v })) } : {}),
+    ...(o.listLimit > 0
+      ? {
+          list: sorted.slice(0, o.listLimit).map((r) => ({
+            code: r.code,
+            status: r.status,
+            channel: r.channel,
+            total: r.total,
+            orderedAt: r.orderedAt.toISOString(),
+            overdue: !!r.shipByAt && r.shipByAt < o.now && ['new', 'confirmed', 'packing'].includes(r.status),
+            items: r.lines.reduce((a, l) => a + l.qty, 0),
+            firstItem: r.lines[0]?.name ?? null,
+          })),
+        }
+      : {}),
+  };
+}

@@ -54,3 +54,29 @@ describe('summarizePack', () => {
     expect(r.topItems[0]).toEqual({ name: 'B', qty: 5 });
   });
 });
+
+import { summarizeOrders, type QueryRow } from './assistant-summary.js';
+describe('summarizeOrders', () => {
+  const row = (code: string, total: number, channel: string, status: string, at: string): QueryRow => ({
+    code, total, channel, status, orderedAt: new Date(at), shipByAt: null,
+    lines: [{ name: `Gấu ${code}`, sku: code, qty: 2, lineTotal: total }],
+  });
+  const rows = [
+    row('A', 100, 'shopee', 'new', '2026-12-30T10:00:00Z'),
+    row('B', 300, 'tiktok', 'shipped', '2026-12-30T18:00:00Z'),
+    row('C', 200, 'shopee', 'new', '2026-12-31T01:00:00Z'),
+  ];
+  const base = { groupBy: 'none' as const, listLimit: 0, sort: 'total' as const, asc: false, now: new Date('2026-12-31T05:00:00Z') };
+  it('totals and groups', () => {
+    expect(summarizeOrders(rows, base)).toMatchObject({ orders: 3, revenue: 600 });
+    const g = summarizeOrders(rows, { ...base, groupBy: 'channel' }) as { groups: { key: string; revenue: number }[] };
+    expect(g.groups[0]).toMatchObject({ key: 'shopee', revenue: 300 });
+    const d = summarizeOrders(rows, { ...base, groupBy: 'day' }) as { groups: { key: string }[] };
+    expect(d.groups.map((x) => x.key)).toEqual(['2026-12-30', '2026-12-31']);
+  });
+  it('lists biggest first, without customer fields', () => {
+    const r = summarizeOrders(rows, { ...base, listLimit: 2 }) as { list: Record<string, unknown>[] };
+    expect(r.list.map((x) => x.code)).toEqual(['B', 'C']);
+    expect(Object.keys(r.list[0]!)).not.toContain('phone');
+  });
+});
