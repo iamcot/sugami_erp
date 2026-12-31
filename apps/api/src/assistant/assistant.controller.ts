@@ -1,4 +1,4 @@
-import type { Prisma } from '@sugami/db';
+import { currentShopId, type Prisma } from '@sugami/db';
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { Public } from '../auth/decorators.js';
@@ -34,6 +34,10 @@ const OrdersQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(500).default(500),
 });
 const VN_OFFSET = '+07:00';
+const ProductsQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(500),
+});
 
 const RevenueQuery = z.object({ period: z.enum(PERIODS).default('today') });
 
@@ -193,5 +197,82 @@ export class AssistantController {
       { groupBy: q.groupBy, listLimit: q.list, sort: q.sort, asc: q.order === 'asc', product: q.product?.toLowerCase(), now },
     );
     return { ...result, statuses, dateField: q.dateField, truncated: rows.length >= 20_000 };
+  }
+
+  /**
+   * One row per sellable variant for restocking and promotion advice: stock, price, cost, and sales over the
+   * last 30 and 90 days and the last sale ever (cancelled and returned orders left out). The caller does the ranking and maths.
+   * No customer data. Stock can be negative: the caller must treat those rows as unreliable.
+   */
+  @Get('products')
+  async products(@Query() rawQuery: unknown) {
+    const q = parseInput(ProductsQuery, rawQuery);
+    const db = this.prisma.client;
+    const shop = currentShopId();
+    const now = new Date();
+    const d30 = new Date(periodRange('last30', now).from);
+    const d90 = new Date(periodRange('today', now).from.getTime() - 89 * 86_400_000);
+    const offset = (q.page - 1) * q.pageSize;
+    const [rows, count, gap] = await Promise.all([
+      db.$queryRaw<Record<string, unknown>[]>`
+        SELECT v.sku, p.name AS product, v.option_values AS options, c.name AS category,
+               v.price, v.cost_avg AS cost, v.created_at AS createdAt,
+               COALESCE(st.on_hand, 0) AS onHand,
+               COALESCE(s.units30, 0) AS units30, COALESCE(s.units90, 0) AS units90,
+               COALESCE(s.revenue90, 0) AS revenue90, COALESCE(s.cost90, 0) AS cost90,
+               COALESCE(s.missing_cost90, 0) AS missingCost90, s.last_sold AS lastSoldAt
+        FROM variants v
+        JOIN products p ON p.id = v.product_id AND p.status = 'active' AND p.kind = 'goods'
+        LEFT JOIN categories c ON c.id = p.category_id
+        LEFT JOIN (SELECT variant_id, SUM(on_hand) AS on_hand FROM stock_levels GROUP BY variant_id) st ON st.variant_id = v.id
+        LEFT JOIN (
+          SELECT l.variant_id,
+                 SUM(CASE WHEN o.ordered_at >= ${d30} THEN l.qty ELSE 0 END) AS units30,
+                 SUM(CASE WHEN o.ordered_at >= ${d90} THEN l.qty ELSE 0 END) AS units90,
+                 SUM(CASE WHEN o.ordered_at >= ${d90} THEN l.line_total ELSE 0 END) AS revenue90,
+                 SUM(CASE WHEN o.ordered_at >= ${d90} THEN l.qty * COALESCE(l.cost_snapshot, 0) ELSE 0 END) AS cost90,
+                 SUM(CASE WHEN o.ordered_at >= ${d90} AND (l.cost_snapshot IS NULL OR l.cost_snapshot = 0) THEN l.qty ELSE 0 END) AS missing_cost90,
+                 MAX(o.ordered_at) AS last_sold
+          FROM order_lines l JOIN orders o ON o.id = l.order_id
+          WHERE o.shop_id = ${shop} AND o.status NOT IN ('cancelled', 'returned') AND l.variant_id IS NOT NULL
+          GROUP BY l.variant_id
+        ) s ON s.variant_id = v.id
+        WHERE v.shop_id = ${shop} AND v.status = 'active'
+        ORDER BY v.sku
+        LIMIT ${q.pageSize} OFFSET ${offset}`,
+      db.$queryRaw<{ n: unknown }[]>`
+        SELECT COUNT(*) AS n FROM variants v
+        JOIN products p ON p.id = v.product_id AND p.status = 'active' AND p.kind = 'goods'
+        WHERE v.shop_id = ${shop} AND v.status = 'active'`,
+      // Marketplace lines not linked to a SKU cannot be counted per product: tell the caller how much is missing.
+      db.$queryRaw<{ lines: unknown; units: unknown; all_lines: unknown }[]>`
+        SELECT COALESCE(SUM(l.variant_id IS NULL), 0) AS lines, COALESCE(SUM(CASE WHEN l.variant_id IS NULL THEN l.qty ELSE 0 END), 0) AS units,
+               COUNT(*) AS all_lines
+        FROM order_lines l JOIN orders o ON o.id = l.order_id
+        WHERE o.shop_id = ${shop} AND o.status NOT IN ('cancelled', 'returned') AND o.ordered_at >= ${d90}`,
+    ]);
+    const n = (v: unknown) => Number(v ?? 0);
+    return {
+      total: n(count[0]?.n),
+      page: q.page,
+      pageSize: q.pageSize,
+      unlinked90: { lines: n(gap[0]?.lines), units: n(gap[0]?.units), ofLines: n(gap[0]?.all_lines) },
+      rows: rows.map((r) => ({
+        sku: String(r.sku),
+        product: String(r.product),
+        options: r.options,
+        category: (r.category as string | null) ?? null,
+        price: n(r.price),
+        cost: n(r.cost),
+        createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt),
+        onHand: n(r.onHand),
+        units30: n(r.units30),
+        units90: n(r.units90),
+        revenue90: n(r.revenue90),
+        cost90: n(r.cost90),
+        missingCost90: n(r.missingCost90),
+        lastSoldAt: r.lastSoldAt instanceof Date ? r.lastSoldAt.toISOString() : null,
+      })),
+    };
   }
 }
