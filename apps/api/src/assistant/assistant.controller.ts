@@ -1,5 +1,5 @@
-import { currentShopId, type Prisma } from '@sugami/db';
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { currentShopId, DEFAULT_SHOP_ID, runAsShop, type Prisma } from '@sugami/db';
+import { Controller, Get, NotFoundException, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { Public } from '../auth/decorators.js';
 import { parseInput } from '../common/validation.js';
@@ -9,7 +9,10 @@ import { AssistantGuard } from './assistant.guard.js';
 
 const STATUSES = ['new', 'confirmed', 'packing', 'shipped', 'delivered', 'completed', 'cancelled', 'returned'] as const;
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+const ShopFilter = z.object({ shop: z.string().trim().min(1).max(60).optional() });
 const OrdersQuery = z.object({
+  /** Shop name (part of it is fine). Default: Sugami. */
+  shop: z.string().trim().min(1).max(60).optional(),
   /** Comma list. Default: everything except cancelled and returned. */
   status: z.string().optional(),
   channel: z.string().trim().max(32).optional(),
@@ -35,6 +38,7 @@ const OrdersQuery = z.object({
 });
 const VN_OFFSET = '+07:00';
 const ProductsQuery = z.object({
+  shop: z.string().trim().min(1).max(60).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(500).default(500),
 });
@@ -50,6 +54,19 @@ const RevenueQuery = z.object({ period: z.enum(PERIODS).default('today') });
 @UseGuards(AssistantGuard)
 export class AssistantController {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Runs `fn` for the shop named in `?shop=` (part of the name, any case); Sugami when none is given. */
+  private async inShop<T>(rawQuery: unknown, fn: () => Promise<T>): Promise<T> {
+    const { shop } = parseInput(ShopFilter, rawQuery);
+    if (!shop) return runAsShop(DEFAULT_SHOP_ID, fn);
+    const found = await this.prisma.client.$queryRaw<{ id: string; name: string }[]>`
+      SELECT id, name FROM shops WHERE LOWER(name) LIKE ${`%${shop.toLowerCase().replace(/[%_]/g, '')}%`} LIMIT 2`;
+    if (found.length !== 1) {
+      const all = await this.prisma.client.$queryRaw<{ name: string }[]>`SELECT name FROM shops ORDER BY name`;
+      throw new NotFoundException(`Không rõ cửa hàng "${shop}" (có: ${all.map((x) => x.name).join(', ')})`);
+    }
+    return runAsShop(found[0]!.id, fn);
+  }
 
   /** Orders still to pack: the same statuses as the "Chờ đóng gói" group of the orders list. */
   @Get('orders-to-pack')
@@ -105,7 +122,11 @@ export class AssistantController {
    * Built only from the fixed filters above (no SQL from the caller); no customer data is selected.
    */
   @Get('orders')
-  async orders(@Query() rawQuery: unknown) {
+  orders(@Query() rawQuery: unknown) {
+    return this.inShop(rawQuery, () => this.ordersInShop(rawQuery));
+  }
+
+  private async ordersInShop(rawQuery: unknown) {
     const q = parseInput(OrdersQuery, rawQuery);
     const statuses = q.status
       ? parseInput(z.array(z.enum(STATUSES)).min(1), q.status.split(',').map((x) => x.trim()))
@@ -205,7 +226,11 @@ export class AssistantController {
    * No customer data. Stock can be negative: the caller must treat those rows as unreliable.
    */
   @Get('products')
-  async products(@Query() rawQuery: unknown) {
+  products(@Query() rawQuery: unknown) {
+    return this.inShop(rawQuery, () => this.productsInShop(rawQuery));
+  }
+
+  private async productsInShop(rawQuery: unknown) {
     const q = parseInput(ProductsQuery, rawQuery);
     const db = this.prisma.client;
     const shop = currentShopId();
@@ -245,8 +270,8 @@ export class AssistantController {
         JOIN products p ON p.id = v.product_id AND p.status = 'active' AND p.kind = 'goods'
         WHERE v.shop_id = ${shop} AND v.status = 'active'`,
       // Marketplace lines not linked to a SKU cannot be counted per product: tell the caller how much is missing.
-      db.$queryRaw<{ lines: unknown; units: unknown; all_lines: unknown }[]>`
-        SELECT COALESCE(SUM(l.variant_id IS NULL), 0) AS lines, COALESCE(SUM(CASE WHEN l.variant_id IS NULL THEN l.qty ELSE 0 END), 0) AS units,
+      db.$queryRaw<{ unlinked_lines: unknown; units: unknown; all_lines: unknown }[]>`
+        SELECT COALESCE(SUM(l.variant_id IS NULL), 0) AS unlinked_lines, COALESCE(SUM(CASE WHEN l.variant_id IS NULL THEN l.qty ELSE 0 END), 0) AS units,
                COUNT(*) AS all_lines
         FROM order_lines l JOIN orders o ON o.id = l.order_id
         WHERE o.shop_id = ${shop} AND o.status NOT IN ('cancelled', 'returned') AND o.ordered_at >= ${d90}`,
@@ -256,7 +281,7 @@ export class AssistantController {
       total: n(count[0]?.n),
       page: q.page,
       pageSize: q.pageSize,
-      unlinked90: { lines: n(gap[0]?.lines), units: n(gap[0]?.units), ofLines: n(gap[0]?.all_lines) },
+      unlinked90: { lines: n(gap[0]?.unlinked_lines), units: n(gap[0]?.units), ofLines: n(gap[0]?.all_lines) },
       rows: rows.map((r) => ({
         sku: String(r.sku),
         product: String(r.product),
