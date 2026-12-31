@@ -6,6 +6,7 @@ import { CustomersModule } from './customers/customers.module.js';
 import { ListingsModule } from './listings/listings.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { PosModule } from './pos/pos.module.js';
+import { AssistantModule } from './assistant/assistant.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
 import { ContentModule } from './content/content.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
@@ -38,6 +39,7 @@ import { ShopsController } from './shops/shops.controller.js';
     ListingsModule,
     InventoryModule,
     DashboardModule,
+    AssistantModule,
     ContentModule,
     NotificationsModule,
     ReportsModule,
