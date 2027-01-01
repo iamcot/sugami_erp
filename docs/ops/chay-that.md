@@ -58,6 +58,7 @@ Script tự làm: `git pull`, cài gói, build, chạy migration DB, nạp lại
 ## Hay gặp
 
 - Web báo lỗi gọi API: `pm2 logs sugami-api`, thường do `.env` thiếu hoặc MySQL/Redis chưa chạy (`brew services list`).
+- Redis phình to: đếm job cũ bằng `node --env-file=.env apps/worker/scripts/clean-queues.mjs`, thêm `--commit` để dọn (không đụng lịch lặp và job đang chờ). Không dùng `FLUSHDB`: db0 là Sugami, db5 là BVSV.
 - Đổi `.env`: `pm2 restart all --update-env`.
 - Địa chỉ ngoài (`erp.sugami.vn`, `hooks.sugami.vn`) do Cloudflare Tunnel trỏ về cổng 3000 (web) và 4000 (API, webhook). Trang chủ `sugami.vn` chạy trên Cloudflare Pages, không qua iMac (xem [trang-chu.md](trang-chu.md)).
 - Muốn thử code mới mà không ảnh hưởng bản đang chạy: dùng `pnpm dev` trên cổng khác, hoặc `pm2 stop all` trước rồi mới `pnpm dev`.

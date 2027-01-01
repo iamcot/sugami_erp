@@ -1,7 +1,7 @@
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { createPrismaClient } from '@sugami/db';
-import { QUEUES, redisConnectionFromUrl } from './config.js';
+import { DEFAULT_JOB_OPTIONS, QUEUES, redisConnectionFromUrl } from './config.js';
 import { pancakeOrderPass, pancakeOrderSyncEnabled } from './pancake-orders.js';
 import { pancakeStockPass } from './pancake-stock.js';
 import { chatPass, chatSyncEnabled } from './chat.js';
@@ -11,7 +11,7 @@ const redisOptions = redisConnectionFromUrl(process.env.REDIS_URL);
 const connection = new Redis({ ...redisOptions, maxRetriesPerRequest: null });
 
 // System queue: a heartbeat job proves the worker and Redis are alive.
-const systemQueue = new Queue(QUEUES.system, { connection });
+const systemQueue = new Queue(QUEUES.system, { connection, defaultJobOptions: DEFAULT_JOB_OPTIONS });
 await systemQueue.upsertJobScheduler('heartbeat', { every: 60_000 }, { name: 'heartbeat' });
 
 const worker = new Worker(
@@ -25,7 +25,7 @@ const worker = new Worker(
 
 // Pancake: orders (catch up on start, then every 5 minutes), stock push, and the chat inbox (every 2 minutes,
 // so the owner hears about new buyer messages even when the app is closed).
-const pancakeQueue = new Queue(QUEUES.pancake, { connection });
+const pancakeQueue = new Queue(QUEUES.pancake, { connection, defaultJobOptions: DEFAULT_JOB_OPTIONS });
 let pancakeWorker: Worker | undefined;
 const db = createPrismaClient();
 const ordersOn = pancakeOrderSyncEnabled();

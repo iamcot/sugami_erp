@@ -20,3 +20,9 @@ export const QUEUES = {
   system: 'system',
   pancake: 'pancake',
 } as const;
+
+/** Keep little history: BullMQ otherwise keeps every finished run (one Redis key each) forever. */
+export const DEFAULT_JOB_OPTIONS = {
+  removeOnComplete: { age: 3600, count: 50 },
+  removeOnFail: { count: 100 },
+};
