@@ -1,15 +1,24 @@
-import { currentShopId, DEFAULT_SHOP_ID, runAsShop, type Prisma } from '@sugami/db';
-import { Controller, Get, NotFoundException, Query, UseGuards } from '@nestjs/common';
+import { currentShopId, type Prisma } from '@sugami/db';
+import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { Public } from '../auth/decorators.js';
 import { parseInput } from '../common/validation.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { GROUPS, PERIODS, periodRange, summarizeOrders, summarizePack } from './assistant-summary.js';
+import { inShop } from './assistant-shop.js';
 import { AssistantGuard } from './assistant.guard.js';
 
-const STATUSES = ['new', 'confirmed', 'packing', 'shipped', 'delivered', 'completed', 'cancelled', 'returned'] as const;
+const STATUSES = [
+  'new',
+  'confirmed',
+  'packing',
+  'shipped',
+  'delivered',
+  'completed',
+  'cancelled',
+  'returned',
+] as const;
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
-const ShopFilter = z.object({ shop: z.string().trim().min(1).max(60).optional() });
 const OrdersQuery = z.object({
   /** Shop name (part of it is fine). Default: Sugami. */
   shop: z.string().trim().min(1).max(60).optional(),
@@ -55,19 +64,6 @@ const RevenueQuery = z.object({ period: z.enum(PERIODS).default('today') });
 export class AssistantController {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** Runs `fn` for the shop named in `?shop=` (part of the name, any case); Sugami when none is given. */
-  private async inShop<T>(rawQuery: unknown, fn: () => Promise<T>): Promise<T> {
-    const { shop } = parseInput(ShopFilter, rawQuery);
-    if (!shop) return runAsShop(DEFAULT_SHOP_ID, fn);
-    const found = await this.prisma.client.$queryRaw<{ id: string; name: string }[]>`
-      SELECT id, name FROM shops WHERE LOWER(name) LIKE ${`%${shop.toLowerCase().replace(/[%_]/g, '')}%`} LIMIT 2`;
-    if (found.length !== 1) {
-      const all = await this.prisma.client.$queryRaw<{ name: string }[]>`SELECT name FROM shops ORDER BY name`;
-      throw new NotFoundException(`Không rõ cửa hàng "${shop}" (có: ${all.map((x) => x.name).join(', ')})`);
-    }
-    return runAsShop(found[0]!.id, fn);
-  }
-
   /** Orders still to pack: the same statuses as the "Chờ đóng gói" group of the orders list. */
   @Get('orders-to-pack')
   async ordersToPack() {
@@ -95,7 +91,8 @@ export class AssistantController {
 
   /**
    * Revenue as the dashboard counts it: sum of order totals by order date (Vietnam days),
-   * leaving out cancelled and returned orders. Shipping and platform fees are not subtracted.
+   * leaving out cancelled and returned orders. Shipping and platform fees are not subtracted;
+   * platformFee is given next to it (ordersWithFee = how many orders have a fee reported so far).
    */
   @Get('revenue')
   async revenue(@Query() rawQuery: unknown) {
@@ -103,17 +100,23 @@ export class AssistantController {
     const { from, to } = periodRange(period, new Date());
     const orders = await this.prisma.client.order.findMany({
       where: { status: { notIn: ['cancelled', 'returned'] }, orderedAt: { gte: from, lt: to } },
-      select: { total: true, channel: { select: { code: true } } },
+      select: { total: true, platformFee: true, channel: { select: { code: true } } },
     });
-    const byChannel: Record<string, { orders: number; revenue: number }> = {};
+    const byChannel: Record<string, { orders: number; revenue: number; platformFee: number }> = {};
     let revenue = 0;
+    let platformFee = 0;
+    let ordersWithFee = 0;
     for (const o of orders) {
-      const c = (byChannel[o.channel.code] ??= { orders: 0, revenue: 0 });
+      const c = (byChannel[o.channel.code] ??= { orders: 0, revenue: 0, platformFee: 0 });
       c.orders++;
       c.revenue += Number(o.total);
       revenue += Number(o.total);
+      const fee = Number(o.platformFee);
+      c.platformFee += fee;
+      platformFee += fee;
+      if (fee > 0) ordersWithFee++;
     }
-    return { period, orders: orders.length, revenue, byChannel };
+    return { period, orders: orders.length, revenue, platformFee, ordersWithFee, byChannel };
   }
 
   /**
@@ -123,13 +126,16 @@ export class AssistantController {
    */
   @Get('orders')
   orders(@Query() rawQuery: unknown) {
-    return this.inShop(rawQuery, () => this.ordersInShop(rawQuery));
+    return inShop(this.prisma, rawQuery, () => this.ordersInShop(rawQuery));
   }
 
   private async ordersInShop(rawQuery: unknown) {
     const q = parseInput(OrdersQuery, rawQuery);
     const statuses = q.status
-      ? parseInput(z.array(z.enum(STATUSES)).min(1), q.status.split(',').map((x) => x.trim()))
+      ? parseInput(
+          z.array(z.enum(STATUSES)).min(1),
+          q.status.split(',').map((x) => x.trim()),
+        )
       : (STATUSES.filter((x) => x !== 'cancelled' && x !== 'returned') as (typeof STATUSES)[number][]);
     const now = new Date();
     let range: { from?: Date; to?: Date } = {};
@@ -140,12 +146,26 @@ export class AssistantController {
     const where: Prisma.OrderWhereInput = {
       status: { in: statuses },
       ...(q.channel ? { channel: { code: q.channel } } : {}),
-      ...(range.from || range.to ? { [dateCol]: { ...(range.from ? { gte: range.from } : {}), ...(range.to ? { lt: range.to } : {}) } } : {}),
-      ...(q.minTotal !== undefined || q.maxTotal !== undefined
-        ? { total: { ...(q.minTotal !== undefined ? { gte: q.minTotal } : {}), ...(q.maxTotal !== undefined ? { lte: q.maxTotal } : {}) } }
+      ...(range.from || range.to
+        ? { [dateCol]: { ...(range.from ? { gte: range.from } : {}), ...(range.to ? { lt: range.to } : {}) } }
         : {}),
-      ...(q.product ? { lines: { some: { OR: [{ name: { contains: q.product } }, { sku: { contains: q.product } }] } } } : {}),
-      ...(q.overdue ? { status: { in: statuses.filter((x) => ['new', 'confirmed', 'packing'].includes(x)) }, shipByAt: { lt: now } } : {}),
+      ...(q.minTotal !== undefined || q.maxTotal !== undefined
+        ? {
+            total: {
+              ...(q.minTotal !== undefined ? { gte: q.minTotal } : {}),
+              ...(q.maxTotal !== undefined ? { lte: q.maxTotal } : {}),
+            },
+          }
+        : {}),
+      ...(q.product
+        ? { lines: { some: { OR: [{ name: { contains: q.product } }, { sku: { contains: q.product } }] } } }
+        : {}),
+      ...(q.overdue
+        ? {
+            status: { in: statuses.filter((x) => ['new', 'confirmed', 'packing'].includes(x)) },
+            shipByAt: { lt: now },
+          }
+        : {}),
     };
     if (q.rows) {
       const db = this.prisma.client;
@@ -167,7 +187,10 @@ export class AssistantController {
             completedAt: true,
             shipByAt: true,
             channel: { select: { code: true } },
-            lines: { select: { name: true, sku: true, qty: true, lineTotal: true }, orderBy: { sort: 'asc' } },
+            lines: {
+              select: { name: true, sku: true, qty: true, lineTotal: true },
+              orderBy: { sort: 'asc' },
+            },
           },
         }),
       ]);
@@ -188,7 +211,12 @@ export class AssistantController {
           orderedAt: r.orderedAt.toISOString(),
           completedAt: r.completedAt?.toISOString() ?? null,
           shipByAt: r.shipByAt?.toISOString() ?? null,
-          lines: r.lines.map((l) => ({ name: l.name, sku: l.sku, qty: Number(l.qty), lineTotal: Number(l.lineTotal) })),
+          lines: r.lines.map((l) => ({
+            name: l.name,
+            sku: l.sku,
+            qty: Number(l.qty),
+            lineTotal: Number(l.lineTotal),
+          })),
         })),
       };
     }
@@ -199,6 +227,7 @@ export class AssistantController {
         code: true,
         status: true,
         total: true,
+        platformFee: true,
         orderedAt: true,
         shipByAt: true,
         channel: { select: { code: true } },
@@ -211,11 +240,24 @@ export class AssistantController {
         status: r.status,
         channel: r.channel.code,
         total: Number(r.total),
+        platformFee: Number(r.platformFee),
         orderedAt: r.orderedAt,
         shipByAt: r.shipByAt,
-        lines: r.lines.map((l) => ({ name: l.name, sku: l.sku, qty: Number(l.qty), lineTotal: Number(l.lineTotal) })),
+        lines: r.lines.map((l) => ({
+          name: l.name,
+          sku: l.sku,
+          qty: Number(l.qty),
+          lineTotal: Number(l.lineTotal),
+        })),
       })),
-      { groupBy: q.groupBy, listLimit: q.list, sort: q.sort, asc: q.order === 'asc', product: q.product?.toLowerCase(), now },
+      {
+        groupBy: q.groupBy,
+        listLimit: q.list,
+        sort: q.sort,
+        asc: q.order === 'asc',
+        product: q.product?.toLowerCase(),
+        now,
+      },
     );
     return { ...result, statuses, dateField: q.dateField, truncated: rows.length >= 20_000 };
   }
@@ -227,7 +269,7 @@ export class AssistantController {
    */
   @Get('products')
   products(@Query() rawQuery: unknown) {
-    return this.inShop(rawQuery, () => this.productsInShop(rawQuery));
+    return inShop(this.prisma, rawQuery, () => this.productsInShop(rawQuery));
   }
 
   private async productsInShop(rawQuery: unknown) {
@@ -281,7 +323,11 @@ export class AssistantController {
       total: n(count[0]?.n),
       page: q.page,
       pageSize: q.pageSize,
-      unlinked90: { lines: n(gap[0]?.unlinked_lines), units: n(gap[0]?.units), ofLines: n(gap[0]?.all_lines) },
+      unlinked90: {
+        lines: n(gap[0]?.unlinked_lines),
+        units: n(gap[0]?.units),
+        ofLines: n(gap[0]?.all_lines),
+      },
       rows: rows.map((r) => ({
         sku: String(r.sku),
         product: String(r.product),

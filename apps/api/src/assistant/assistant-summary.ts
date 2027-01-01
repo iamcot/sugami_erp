@@ -67,6 +67,8 @@ export interface QueryRow {
   status: string;
   channel: string;
   total: number;
+  /** Marketplace fee as reported by Pancake; 0 = none or not reported yet. */
+  platformFee: number;
   orderedAt: Date;
   shipByAt: Date | null;
   lines: { name: string; sku: string; qty: number; lineTotal: number }[];
@@ -80,24 +82,32 @@ const vnDay = (t: Date) => new Date(t.getTime() + VN).toISOString().slice(0, 10)
  */
 export function summarizeOrders(
   rows: QueryRow[],
-  o: { groupBy: GroupBy; listLimit: number; sort: 'total' | 'ordered'; asc: boolean; product?: string; now: Date },
+  o: {
+    groupBy: GroupBy;
+    listLimit: number;
+    sort: 'total' | 'ordered';
+    asc: boolean;
+    product?: string;
+    now: Date;
+  },
 ) {
   const match = (l: QueryRow['lines'][number]) =>
     !o.product || l.name.toLowerCase().includes(o.product) || l.sku.toLowerCase().includes(o.product);
-  const groups = new Map<string, { orders: number; revenue: number; units?: number }>();
-  const bump = (k: string, rev: number, units?: number) => {
+  const groups = new Map<string, { orders: number; revenue: number; platformFee?: number; units?: number }>();
+  const bump = (k: string, rev: number, fee?: number, units?: number) => {
     const g = groups.get(k) ?? { orders: 0, revenue: 0, ...(units !== undefined ? { units: 0 } : {}) };
     g.orders++;
     g.revenue += rev;
+    if (fee !== undefined) g.platformFee = (g.platformFee ?? 0) + fee;
     if (units !== undefined) g.units = (g.units ?? 0) + units;
     groups.set(k, g);
   };
   for (const r of rows) {
-    if (o.groupBy === 'day') bump(vnDay(r.orderedAt), r.total);
-    else if (o.groupBy === 'status') bump(r.status, r.total);
-    else if (o.groupBy === 'channel') bump(r.channel, r.total);
+    if (o.groupBy === 'day') bump(vnDay(r.orderedAt), r.total, r.platformFee);
+    else if (o.groupBy === 'status') bump(r.status, r.total, r.platformFee);
+    else if (o.groupBy === 'channel') bump(r.channel, r.total, r.platformFee);
     else if (o.groupBy === 'product')
-      for (const l of r.lines.filter(match)) bump(l.name, l.lineTotal, l.qty);
+      for (const l of r.lines.filter(match)) bump(l.name, l.lineTotal, undefined, l.qty);
   }
   const sorted = [...rows].sort((a, b) =>
     o.sort === 'total' ? a.total - b.total : a.orderedAt.getTime() - b.orderedAt.getTime(),
@@ -109,7 +119,11 @@ export function summarizeOrders(
   return {
     orders: rows.length,
     revenue: rows.reduce((a, r) => a + r.total, 0),
-    ...(o.groupBy !== 'none' ? { groupBy: o.groupBy, groups: entries.slice(0, 15).map(([key, v]) => ({ key, ...v })) } : {}),
+    platformFee: rows.reduce((a, r) => a + r.platformFee, 0),
+    ordersWithFee: rows.filter((r) => r.platformFee > 0).length,
+    ...(o.groupBy !== 'none'
+      ? { groupBy: o.groupBy, groups: entries.slice(0, 15).map(([key, v]) => ({ key, ...v })) }
+      : {}),
     ...(o.listLimit > 0
       ? {
           list: sorted.slice(0, o.listLimit).map((r) => ({
@@ -117,6 +131,7 @@ export function summarizeOrders(
             status: r.status,
             channel: r.channel,
             total: r.total,
+            platformFee: r.platformFee,
             orderedAt: r.orderedAt.toISOString(),
             overdue: !!r.shipByAt && r.shipByAt < o.now && ['new', 'confirmed', 'packing'].includes(r.status),
             items: r.lines.reduce((a, l) => a + l.qty, 0),

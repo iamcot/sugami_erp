@@ -22,10 +22,14 @@ import {
   StockDocumentError,
 } from '@sugami/db';
 import { z } from 'zod';
-import type { AuthUser } from '../auth/auth.types.js';
 import { CurrentUser, RequirePermissions } from '../auth/decorators.js';
 import { parseInput } from '../common/validation.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+
+/** Who makes the change: the logged-in user, or nobody (the voice assistant has no account). */
+export interface DocumentActor {
+  id?: string;
+}
 
 const TYPES = ['receipt', 'count'] as const;
 const PREFIX: Record<(typeof TYPES)[number], string> = { receipt: 'NH', count: 'KK' };
@@ -145,7 +149,7 @@ export class StockDocumentsController {
 
   @Post('stock-documents')
   @RequirePermissions('inventory.write')
-  async create(@Body() body: unknown, @CurrentUser() user: AuthUser) {
+  async create(@Body() body: unknown, @CurrentUser() user: DocumentActor) {
     const input = parseInput(Input, body);
     const warehouse = await this.db.warehouse.findFirst({
       where: { code: input.warehouseCode ?? 'KHO-CHINH' },
@@ -169,7 +173,7 @@ export class StockDocumentsController {
 
   @Put('stock-documents/:code')
   @RequirePermissions('inventory.write')
-  async update(@Param('code') code: string, @Body() body: unknown, @CurrentUser() user: AuthUser) {
+  async update(@Param('code') code: string, @Body() body: unknown, @CurrentUser() user: DocumentActor) {
     const input = parseInput(Update, body);
     const d = await this.load(code);
     if (d.status !== 'draft') throw new ConflictException('Chỉ sửa được phiếu nháp');
@@ -188,7 +192,7 @@ export class StockDocumentsController {
   @Post('stock-documents/:code/confirm')
   @HttpCode(200)
   @RequirePermissions('inventory.write')
-  async confirm(@Param('code') code: string, @CurrentUser() user: AuthUser) {
+  async confirm(@Param('code') code: string, @CurrentUser() user: DocumentActor) {
     const d = await this.load(code);
     await this.wrap(() => confirmStockDocument(this.db, d.id, user.id));
     return this.get(code);
@@ -197,7 +201,7 @@ export class StockDocumentsController {
   @Post('stock-documents/:code/cancel')
   @HttpCode(200)
   @RequirePermissions('inventory.write')
-  async cancel(@Param('code') code: string, @CurrentUser() user: AuthUser) {
+  async cancel(@Param('code') code: string, @CurrentUser() user: DocumentActor) {
     const d = await this.load(code);
     await this.wrap(() => cancelStockDocument(this.db, d.id, user.id));
     return this.get(code);

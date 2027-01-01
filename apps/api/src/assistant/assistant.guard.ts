@@ -9,7 +9,7 @@ import {
 import type { Request } from 'express';
 
 /**
- * Guards the read-only endpoints used by the Meo Meo voice assistant.
+ * Guards every endpoint used by the Meo Meo voice assistant.
  * - Off (404) until ASSISTANT_API_SECRET is set.
  * - The caller must send the secret in `x-assistant-secret`.
  * - Calls that came through Cloudflare (cf-connecting-ip) or any proxy (x-forwarded-for) are refused even
@@ -27,6 +27,16 @@ export class AssistantGuard implements CanActivate {
     const a = Buffer.from(typeof given === 'string' ? given : '');
     const b = Buffer.from(secret);
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw new ForbiddenException();
+    return true;
+  }
+}
+
+/** Extra switch for endpoints that change stock: refused until ASSISTANT_WRITE=on. Use after AssistantGuard. */
+@Injectable()
+export class AssistantWriteGuard implements CanActivate {
+  canActivate(): boolean {
+    if (process.env.ASSISTANT_WRITE !== 'on')
+      throw new ForbiddenException('Trợ lý chưa được phép thay đổi kho (đặt ASSISTANT_WRITE=on trong .env)');
     return true;
   }
 }
