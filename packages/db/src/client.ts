@@ -27,9 +27,22 @@ export function parseDatabaseUrl(url: string): MysqlConnectionOptions {
   };
 }
 
+/**
+ * After a MySQL restart, caching_sha2_password needs the server's RSA key for the first login; without it every
+ * new connection fails. Fetch it only from a DB on this machine: over a network the key could be spoofed.
+ */
+export function allowKeyRetrieval(host: string): boolean {
+  return ['localhost', '127.0.0.1', '[::1]'].includes(host);
+}
+
 /** Prisma client whose queries stay inside the current shop (see runAsShop; Sugami when none is set). */
 export function createPrismaClient(url = process.env.DATABASE_URL): PrismaClient {
   if (!url) throw new Error('DATABASE_URL is not set');
-  const adapter = new PrismaMariaDb({ ...parseDatabaseUrl(url), connectionLimit: 10 });
+  const options = parseDatabaseUrl(url);
+  const adapter = new PrismaMariaDb({
+    ...options,
+    connectionLimit: 10,
+    allowPublicKeyRetrieval: allowKeyRetrieval(options.host),
+  });
   return withShopScope(new PrismaClient({ adapter }));
 }

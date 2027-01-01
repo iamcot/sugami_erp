@@ -256,3 +256,4 @@ Mọi thay đổi commit thẳng lên `main` với tiền tố ID task, ví dụ
 | 2026-11-23 | P3-06 (bước đầu): thẻ "Nội dung" trên trang sản phẩm, soạn nội dung gốc + bản riêng Shopee/TikTok (bộ đếm tiêu đề 120/255), bảng `product_contents` (cần `pnpm db:deploy`); chưa đẩy lên sàn, chưa có duyệt/phiên bản | main |
 | 2026-11-23 | Đơn hàng: ô chọn đầu dòng + chọn tất cả, nút "Hoàn tất đơn" hàng loạt (`POST /orders/bulk/complete`): đơn tại quầy chưa trừ tồn thì trừ tồn, ghi đã thu đủ; đơn KiotViet chỉ đổi trạng thái; bỏ qua đơn sàn (theo trạng thái sàn) và đơn đã hủy/hoàn | main |
 | 2027-01-01 | Worker giữ ít lịch sử job trong Redis: 50 job xong (tối đa 1 giờ) và 100 job lỗi mỗi queue; trước đó giữ mọi lượt (~123k key ở db0). Script dọn `apps/worker/scripts/clean-queues.mjs` | main |
+| 2027-01-01 | API và worker tự nối lại được sau khi MySQL khởi động lại (`allowPublicKeyRetrieval`, chỉ khi DB ở cùng máy) | main |

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseDatabaseUrl } from './client.js';
+import { allowKeyRetrieval, parseDatabaseUrl } from './client.js';
 import { hashPassword, verifyPassword } from './password.js';
 
 describe('parseDatabaseUrl', () => {
@@ -40,5 +40,13 @@ describe('migrations', () => {
       if (!existsSync(file)) continue;
       expect(readFileSync(file, 'utf8'), name).not.toContain('utf8mb4_unicode_ci');
     }
+  });
+});
+
+describe('allowKeyRetrieval', () => {
+  it('is on for a local database only', () => {
+    expect(allowKeyRetrieval('127.0.0.1')).toBe(true);
+    expect(allowKeyRetrieval('localhost')).toBe(true);
+    expect(allowKeyRetrieval('db.example.com')).toBe(false);
   });
 });
