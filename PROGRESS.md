@@ -129,6 +129,7 @@ Mọi thay đổi commit thẳng lên `main` với tiền tố ID task, ví dụ
 | 2026-11-26 | [MULTI-SHOP] Sửa shop + chủ shop ở Cài đặt → Các shop; tắt khóa 15 phút khi sai mật khẩu (`LOGIN_LOCKOUT`, mặc định tắt); bán thẳng hàng/nguyên liệu ở shop thành phẩm có test | xem commit `[MULTI-SHOP]` |
 | 2026-11-26 | [MULTI-SHOP] Shop khác (không có tích hợp) vẫn nhập hàng hóa, khách hàng, hóa đơn từ file Excel KiotViet (menu Đồng bộ KiotViet hiện cho mọi shop, không có tab Xuất/Pancake); điện thoại: thanh dưới Tổng quan/Đơn/Bán hàng/Sản phẩm/Menu, Menu mở đủ mục như sidebar + Cài đặt | xem commit `[MULTI-SHOP]` |
 | 2027-01-01 | [ASSIST] API kho hàng cho trợ lý Meo Meo: tra tồn, thẻ kho, lập/xác nhận/hủy phiếu (cần `ASSISTANT_WRITE=on`); thêm phí sàn vào doanh thu và tổng hợp đơn; docs/tro-ly-meo-meo.md | xem commit `[ASSIST]` |
+| 2027-01-01 | Tắt CI tự chạy theo yêu cầu chủ shop; vẫn chạy tay được ở tab Actions | xem commit `[ci]` |
 
 ## P0 — Chuẩn bị & xác minh
 

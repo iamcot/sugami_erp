@@ -1,9 +1,8 @@
 name: CI
 
+# Automatic runs are off at the owner's request (2027-01-01). Run by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
